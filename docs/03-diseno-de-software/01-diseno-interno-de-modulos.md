@@ -1,66 +1,153 @@
 # Diseño interno de módulos
 
-> **Proyecto:** SICNA · **Backend:** Python + FastAPI · **Módulo de referencia:** Controles CRED (`child_control`)
-> **Enfoque arquitectónico:** Clean Architecture dentro de cada módulo del monolito modular
+> **Proyecto:** SICNA · **Backend:** Python + FastAPI · **Módulos de referencia:** Controles CRED (`child_control`), HIS-MINSA (`his`) y Portal familiar (`portal`)
+> **Enfoque arquitectónico:** monolito modular; cada módulo separado en capas (ruta, handlers, servicios, repositorios, dominio)
 > **Nivel C4:** 4 – Código
 
 ---
 
 ## 1. Propósito
 
-Este documento describe **cómo se organiza el código dentro de un módulo** del backend, para que:
+Este documento describe **cómo está organizado hoy el código dentro de un módulo** del backend, para que:
 
-- los 19 módulos se construyan con la misma estructura;
-- las reglas de negocio queden aisladas de FastAPI y de PostgreSQL;
+- los 22 módulos de `srs-back/src/modules/` se lean y se construyan con la misma estructura;
+- las reglas de negocio (`domain/` y `services/`) queden libres de FastAPI, Pydantic, asyncpg y pymssql;
 - cualquier integrante del equipo sepa dónde va cada archivo y de qué puede depender.
 
-Se eligió `child_control` como referencia porque es el **núcleo del negocio** (los controles CRED) y es el módulo que más depende de otros: niños, prestaciones, paquetes y establecimientos.
+Se describen tres módulos porque cubren los tres tipos de flujo del sistema:
+
+| Módulo | Por qué es representativo |
+|---|---|
+| `child_control` | Núcleo del negocio (controles CRED) y CRUD sobre PostgreSQL con reglas de negocio |
+| `his` | Integración externa: lee HIS-MINSA (SQL Server, solo lectura) y precalcula la cobertura en PostgreSQL |
+| `portal` | Vista del padre o apoderado: combina datos de SICNA y de HIS y controla que solo vea a sus hijos |
 
 ---
 
 ## 2. Estructura de carpetas
 
+Todos los módulos siguen el mismo esqueleto (el módulo `auth` no tiene `domain/` y algunos no tienen `seeders/`):
+
 ```text
-srs-back/src/modules/
-└── child_control/
-    ├── domain/
-    │   ├── child_control_domain.py           Entidad ChildControl y tipo ControlStatus
-    │   ├── child_control_errors.py           Error de validación del módulo
-    │   ├── child_control_repository_port.py  Puerto (interfaz) de persistencia
-    │   └── child_control_ports.py            Puertos hacia otros módulos + referencias (ChildRef…)
-    ├── application/
-    │   ├── child_control_validate.py         Reglas de negocio del control
-    │   ├── child_control_create_use_case.py  Caso de uso: registrar control
-    │   ├── child_control_update_use_case.py  Caso de uso: editar control
-    │   ├── child_control_get_all_use_case.py
-    │   ├── child_control_get_by_id_use_case.py
-    │   ├── child_control_delete_use_case.py
-    │   └── child_control_service.py          Agrupa los casos de uso (fachada del módulo)
-    ├── infrastructure/
-    │   ├── child_control_repository.py       AsyncpgChildControlRepository
-    │   ├── child_control_*_repository.py     Una consulta SQL por operación
-    │   ├── child_control_mapper.py           Fila de la BD → entidad
-    │   └── child_control_adapters.py         Adaptadores hacia child, care_service, care_package, health_facility
-    ├── presentation/
-    │   ├── child_control_route.py            Rutas /api/child-controls
-    │   ├── child_control_*_handler.py        Traducen HTTP ⇄ caso de uso
-    │   ├── child_control_errors_handler.py   Error de BD → mensaje HTTP
-    │   └── child_control_presenter.py        Entidad → JSON
-    ├── seeders/                              Datos de prueba
-    └── child_control_container.py            Raíz de composición del módulo
+srs-back/src/modules/<modulo>/
+├── <modulo>_route.py        Rutas FastAPI + permisos (require_permission, throttle)
+├── handlers/                Traducen HTTP ⇄ servicio (esquemas Pydantic, códigos de respuesta)
+│   ├── <modulo>_<accion>_handler.py   Un handler por operación
+│   └── <modulo>_handlers.py           Clase que agrupa los handlers
+├── services/                Casos de uso y reglas de negocio
+│   ├── <modulo>_<accion>_service.py   Un caso de uso por archivo
+│   ├── <modulo>_validate_service.py   Reglas de validación (cuando aplica)
+│   └── <modulo>s_service.py           Clase que agrupa los casos de uso
+├── repositories/            Acceso a datos (SQL)
+│   ├── <modulo>_<accion>_repository.py  Una consulta por archivo
+│   └── <modulo>_repositories.py         Clase que agrupa las consultas
+├── domain/                  Entidades (dataclass) y errores del módulo
+└── seeders/                 Datos de prueba
+```
+
+### 2.1 `child_control`
+
+```text
+child_control/
+├── child_control_route.py                      Rutas /api/child-controls
+├── domain/
+│   ├── child_control_domain.py                 ChildControl, ControlStatus, from_row(), to_dict()
+│   └── child_control_errors.py                 ChildControlValidationError
+├── handlers/
+│   ├── child_control_create_handler.py         ChildControlCreateRequest + create_child_control_handler
+│   ├── child_control_update_handler.py         ChildControlUpdateRequest + update_child_control_handler
+│   ├── child_control_get_all_handler.py
+│   ├── child_control_get_by_id_handler.py
+│   ├── child_control_delete_handler.py
+│   ├── child_control_errors_handler.py         Error de restricción de BD → mensaje HTTP
+│   └── child_control_handlers.py               ChildControlHandler (childControlHandler)
+├── services/
+│   ├── child_control_create_service.py         Valida y guarda
+│   ├── child_control_update_service.py
+│   ├── child_control_get_all_service.py
+│   ├── child_control_get_by_id_service.py
+│   ├── child_control_delete_service.py
+│   ├── child_control_validate_service.py       validate_child_control (reglas RN-01 a RN-07)
+│   └── child_controls_service.py               ChildControlService (childControlService)
+├── repositories/
+│   ├── child_control_create_repository.py      INSERT INTO child_controls
+│   ├── child_control_update_repository.py
+│   ├── child_control_get_all_repository.py
+│   ├── child_control_get_by_id_repository.py
+│   ├── child_control_delete_repository.py
+│   └── child_control_repositories.py           ChildControlRepository (childControlRepository)
+└── seeders/
 ```
 
 | Archivo | Capa | Responsabilidad | Importa de |
 |---|---|---|---|
-| `child_control_domain.py` | Dominio | Representar un control y sus estados | Nada |
-| `child_control_ports.py` | Dominio | Declarar **qué** necesita el módulo de otros módulos | Nada |
-| `child_control_repository_port.py` | Dominio | Declarar **qué** operaciones de persistencia necesita | Entidad |
-| `child_control_validate.py` | Aplicación | Aplicar las reglas del control | Dominio |
-| `child_control_create_use_case.py` | Aplicación | Coordinar: validar y luego guardar | Dominio |
-| `child_control_repository.py` | Infraestructura | Guardar y leer controles en PostgreSQL | Dominio + asyncpg |
-| `child_control_adapters.py` | Infraestructura | Consultar otros módulos y traducir sus datos a referencias propias | Dominio + otros módulos |
-| `child_control_create_handler.py` | Presentación | Leer la petición, invocar el caso de uso y responder | Aplicación + dominio |
-| `child_control_container.py` | Composición | Crear las piezas concretas y conectarlas | Todas |
+| `child_control_domain.py` | Dominio | Representar un control, sus estados y su conversión fila ⇄ entidad ⇄ JSON | Solo biblioteca estándar |
+| `child_control_validate_service.py` | Servicios | Aplicar las reglas del control | Dominio + servicios de `child`, `care_service`, `care_package`, `health_facility` |
+| `child_control_create_service.py` | Servicios | Coordinar: validar y luego guardar | Dominio + `childControlRepository` |
+| `child_control_create_repository.py` | Repositorios | Escribir el control en PostgreSQL | Dominio + `core/db/connection.py` |
+| `child_control_create_handler.py` | Handlers | Leer la petición, armar la entidad, llamar al servicio y responder | Dominio + servicios + `core/http` + excepciones de asyncpg |
+| `child_control_route.py` | Ruta | Declarar el endpoint y el permiso que exige | Handlers + `core/security/permission_guard.py` |
+
+### 2.2 `his`
+
+```text
+his/
+├── his_route.py                          Rutas /api/his (permiso his.get + throttle por usuario)
+├── domain/
+│   ├── his_domain.py                     HisChild, HisAttention, HisRule, HisGuardian, HisChildOfGuardian,
+│   │                                     EARLY_TOLERANCE_DAYS = 7, birth_condition()
+│   └── his_errors.py
+├── handlers/
+│   ├── his_handlers.py                   child_handler, guardian_handler (ficha de un niño / hijos de un padre)
+│   └── his_population_handlers.py        Lista, exportación, estadísticas, cobertura, territorio
+├── services/
+│   ├── his_followup_service.py           followup(), assign_services(), map_controls()
+│   ├── his_find_child_service.py
+│   ├── his_guardians_service.py          guardians_of, children_of, confirm_guardian
+│   ├── his_population_service.py         Población de HIS + cobertura precalculada
+│   ├── his_coverage_service.py           compute(), refresh(), coverage_loop() (tarea de fondo)
+│   ├── his_territory_service.py          sync_territory() (micro redes y establecimientos)
+│   └── his_service.py                    HisService (hisService)
+├── repositories/
+│   ├── his_children_find_repository.py   SQL Server: MAESTRO_PACIENTE
+│   ├── his_attentions_get_repository.py  SQL Server: NOMINAL_TRAMA_NUEVO
+│   ├── his_rules_get_all_repository.py   PostgreSQL: reglas código HIS → prestación
+│   ├── his_guardians_repository.py       SQL Server: MAESTRO_APODERADO / PACIENTE_APODERADO (si existen)
+│   ├── his_population_repository.py      SQL Server: población por territorio
+│   ├── his_coverage_repository.py        PostgreSQL: tablas his_coverage_*
+│   ├── his_territory_repository.py       SQL Server (MAESTRO_HIS_ESTABLECIMIENTO) + PostgreSQL en una transacción
+│   └── his_repositories.py               HisRepository (hisRepository)
+└── seeders/
+```
+
+Los repositorios de `his` son los **únicos** que usan `core/db/sqlserver.py` (`sqlserver_fetch`), que solo acepta consultas `SELECT`/`WITH`.
+
+### 2.3 `portal`
+
+```text
+portal/
+├── portal_route.py                       Rutas /api/portal (permisos portal.get / portal.post)
+├── domain/
+│   └── portal_errors.py                  PortalAccessError, PortalNotFoundError
+├── handlers/
+│   ├── portal_overview_handler.py        GET /api/portal
+│   ├── portal_link_child_handler.py      POST /api/portal/children
+│   ├── portal_claims_handler.py          Reclamos del padre
+│   ├── portal_evidence_handler.py        Subir y descargar evidencias
+│   └── portal_handlers.py                PortalHandler (portalHandler)
+├── services/
+│   ├── portal_access_service.py          get_guardian, ensure_own_child, ensure_own_his_child, ensure_own_claim
+│   ├── portal_overview_service.py        overview(), sync_from_his_if_due() (máx. cada 10 min por padre)
+│   ├── portal_link_child_service.py
+│   ├── portal_claims_service.py
+│   └── portal_services.py                PortalService (portalService)
+└── repositories/
+    ├── portal_guardian_repository.py     Padre vinculado a la cuenta
+    ├── portal_children_repository.py     Hijos del padre (y vínculos pendientes)
+    └── portal_repositories.py            PortalRepository (portalRepository)
+```
+
+`portal` no tiene entidades propias: reutiliza las de otros módulos (`Guardian`, `Child`, `ChildControl`, `Claim`) a través de sus servicios.
 
 ---
 
@@ -69,53 +156,72 @@ srs-back/src/modules/
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"primaryColor": "#ffffff", "primaryTextColor": "#111827", "primaryBorderColor": "#475569", "lineColor": "#64748b", "textColor": "#111827", "titleColor": "#111827", "edgeLabelBackground": "#ffffff", "clusterBkg": "#f8fafc", "clusterBorder": "#94a3b8"}}}%%
 flowchart LR
-    subgraph presentation["CAPA DE PRESENTACIÓN · presentation"]
-        R[child_control_route] --> H[create_handler]
-        H --> PR[presenter]
+    subgraph route["RUTA · <modulo>_route.py"]
+        R[child_control_route]
     end
-    subgraph application["CAPA DE APLICACIÓN · application"]
-        UC[ChildControlCreateUseCase] --> V[validate_child_control]
+    subgraph handlers["HANDLERS · handlers/"]
+        H[childControlHandler.create]
     end
-    subgraph domain["CAPA DE DOMINIO · domain"]
-        E[ChildControl]
-        RP[[ChildControlRepositoryPort]]
-        PP[["ChildPort · CareServicePort<br/>CarePackagePort · HealthFacilityPort"]]
+    subgraph services["SERVICIOS · services/"]
+        S[childControlService.create]
+        V[validate_child_control]
     end
-    subgraph infrastructure["CAPA DE INFRAESTRUCTURA · infrastructure"]
-        REPO[AsyncpgChildControlRepository]
-        AD["ChildAdapter · CareServiceAdapter …"]
-        MAP[row_to_child_control]
+    subgraph repositories["REPOSITORIOS · repositories/"]
+        REPO[childControlRepository.create]
     end
+    subgraph domain["DOMINIO · domain/"]
+        E["ChildControl<br/>from_row() · to_dict()"]
+        ERR[ChildControlValidationError]
+    end
+    subgraph core["NÚCLEO · src/core"]
+        PG[(core/db/connection.py<br/>pool asyncpg)]
+        SEC[permission_guard.require_permission]
+    end
+    OTROS["Servicios de otros módulos<br/>childService · careServiceService<br/>carePackageService · healthFacilityService"]
 
-    H --> UC
-    UC --> RP
-    V --> PP
-    UC --> E
-    REPO -. implementa .-> RP
-    AD -. implementa .-> PP
-    REPO --> MAP --> E
+    R --> SEC
+    R --> H
+    H --> S
+    S --> V
+    V --> OTROS
+    S --> REPO
+    REPO --> PG
+    H --> E
+    S --> E
+    REPO --> E
+    V --> ERR
 
-    style presentation fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
-    style application fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    style route fill:#e0f2fe,stroke:#0284c7,stroke-width:2px,color:#0c4a6e
+    style handlers fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    style services fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
+    style repositories fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
     style domain fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#78350f
-    style infrastructure fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#4c1d95
+    style core fill:#f1f5f9,stroke:#64748b,stroke-width:2px,color:#0f172a
 ```
 
-**Regla de dependencia:** el código solo importa **hacia el centro** (el dominio). El dominio no conoce FastAPI, asyncpg ni los otros módulos.
+**Regla de dependencia:** las llamadas van siempre en el sentido ruta → handler → servicio → repositorio → base de datos, y todas las capas pueden usar el dominio. El dominio no importa nada de las demás capas.
 
 | Capa | Contiene | Puede depender de | **No** puede depender de |
 |---|---|---|---|
-| **Dominio** | Entidades, errores, puertos (`Protocol`), referencias (`ChildRef`) | Nada externo (solo el dominio compartido de `core/domain`) | Aplicación, infraestructura, presentación, FastAPI, asyncpg |
-| **Aplicación** | Casos de uso, validaciones | Dominio | Infraestructura, presentación, FastAPI, asyncpg |
-| **Infraestructura** | Repositorios, mappers, adaptadores | Dominio, asyncpg, otros módulos (por su contenedor) | Presentación |
-| **Presentación** | Rutas, handlers, presenters, esquemas Pydantic | Aplicación, dominio | Infraestructura, base de datos |
-| **Composición** | `child_control_container.py` | Todas | — |
+| **Dominio** (`domain/`) | Entidades `@dataclass`, errores, constantes de negocio, `from_row()`/`to_dict()` | Biblioteca estándar | FastAPI, Starlette, Pydantic, asyncpg, pymssql, `core.db.connection`, `core.db.sqlserver`, repositorios, handlers |
+| **Servicios** (`services/`) | Casos de uso, validaciones, cálculos (p. ej. `assign_services`) | Dominio, repositorios propios, **servicios** de otros módulos, `core/config`, `core/logger` | FastAPI, Starlette, Pydantic, asyncpg, pymssql, handlers. A la BD solo por repositorios (se permite importar la clase `SqlServerUnavailableError` para degradar el servicio) |
+| **Repositorios** (`repositories/`) | SQL de PostgreSQL (`get_connection`) o de SQL Server (`sqlserver_fetch`) | Dominio, `core/db` | Handlers, rutas |
+| **Handlers** (`handlers/`) | Esquemas Pydantic de entrada, traducción de errores a códigos HTTP (`core/http/error.py`, `core/http/succes.py`) | Servicios, dominio, excepciones de asyncpg | — |
+| **Ruta** (`*_route.py`) | `APIRouter`, `Depends(require_permission(...))`, `Depends(throttle(...))` | Handlers, `core/security` | Repositorios |
+
+Las reglas de **dominio** y **servicios** se comprueban en CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py`, que analiza los imports (AST) de los 22 módulos. Resultado actual: **0 violaciones** (`tests/quality/RESULTADOS.md`, escenario S7).
+
+Lo que la prueba **no** comprueba, y conviene saber:
+
+- Los handlers sí dependen de asyncpg: `child_control_create_handler.py` captura `UniqueViolationError`, `ForeignKeyViolationError` y `CheckViolationError` para responder 409/400.
+- Algunos handlers llaman directo a un repositorio, sin servicio intermedio: `his_population_handlers.py` (`coverage_repo.get_stats`, `coverage_repo.get_summary`), `guardian_his_child_handlers.py`, varios handlers de `auth` y `audit_log_verify_handler.py`.
+- Entre módulos no hay interfaces: un servicio importa directamente el servicio del otro módulo (`child_control_validate_service.py` importa `childService`, `careServiceService`, `carePackageService` y `healthFacilityService`).
 
 ---
 
-## 4. Reglas de negocio del control
+## 4. Reglas de negocio del control CRED
 
-Están en `application/child_control_validate.py`. La base de datos las refuerza con el trigger `check_child_control_dates` y las restricciones `child_controls_completed_check` (RN-01) y `child_controls_unique` (RN-08).
+Están en `services/child_control_validate_service.py` (`validate_child_control`). La base de datos las refuerza en `core/db/sql/init.sql` con el trigger `check_child_control_dates` y las restricciones `child_controls_completed_check` (RN-01) y `child_controls_unique` (`UNIQUE (child_id, service_id)`, RN-08).
 
 | Código | Regla | Respuesta si no se cumple |
 |---|---|---|
@@ -130,62 +236,167 @@ Están en `application/child_control_validate.py`. La base de datos las refuerza
 
 ---
 
-## 5. Flujo de ejecución: registrar un control
+## 5. Flujo de ejecución: registrar un control (`child_control`)
 
 ```mermaid
 sequenceDiagram
     actor PS as Coordinador
+    participant MW as AuthMiddleware
     participant R as child_control_route
-    participant H as create_handler
-    participant UC as ChildControlCreateUseCase
+    participant G as require_permission
+    participant H as create_child_control_handler
+    participant S as childControlService.create
     participant V as validate_child_control
-    participant CP as ChildPort (ChildAdapter)
-    participant SP as CareServicePort
-    participant RP as RepositoryPort (Asyncpg…)
+    participant O as childService / careServiceService /<br/>carePackageService / healthFacilityService
+    participant RP as childControlRepository.create
     participant DB as PostgreSQL
 
-    PS->>R: POST /api/child-controls (cookie JWT)
-    R->>R: require_permission("child_control.post")
-    R->>H: create(service, request, body)
-    H->>UC: execute(ChildControl)
-    UC->>V: validate_child_control(refs, control, is_new=True)
-    V->>CP: get_by_id(child_id)
-    CP-->>V: ChildRef(active, birth_date, birth_condition)
-    V->>SP: get_by_id(service_id)
-    SP-->>V: CareServiceRef(active, package_id)
+    PS->>MW: POST /api/child-controls (cookie access_token)
+    MW->>MW: decodifica JWT y valida la sesión en BD
+    MW->>R: request.state.user = payload
+    R->>G: Depends(require_permission("child_control.post"))
+    G-->>R: permitido (caché de permisos 30 s)
+    R->>H: childControlHandler.create(request, body)
+    H->>S: create(ChildControl)
+    S->>V: validate_child_control(control, is_new=True, facility_changed=True)
+    V->>O: get_by_id(child_id), get_by_id(service_id), ...
+    O-->>V: Child, CareService, CarePackage, HealthFacility
     alt alguna regla no se cumple
         V-->>H: ChildControlValidationError
         H-->>PS: 400 + mensaje
     else todo válido
-        UC->>RP: create(control)
-        RP->>DB: INSERT INTO child_controls
-        DB-->>RP: fila insertada
-        RP-->>UC: ChildControl (row_to_child_control)
-        UC-->>H: ChildControl
-        H-->>PS: 201 + child_control_to_dict()
+        S->>RP: create(control)
+        RP->>DB: INSERT INTO child_controls ... RETURNING
+        alt ya existe (child_id, service_id)
+            DB-->>H: UniqueViolationError
+            H-->>PS: 409 "El nino ya tiene un control para esa prestacion"
+        else insertado
+            DB-->>RP: fila
+            RP-->>S: ChildControl.from_row(row)
+            S-->>H: ChildControl
+            H-->>PS: 201 + to_dict()
+        end
     end
 ```
 
-| Paso | Origen → destino | Acción | Capa |
+| Paso | Origen → destino | Acción | Archivo |
 |---|---|---|---|
-| 1 | Coordinador → ruta | `POST /api/child-controls` | Presentación |
-| 2 | Ruta | Verifica el permiso `child_control.post` | Presentación |
-| 3 | Handler → caso de uso | Arma la entidad `ChildControl` y llama a `execute()` | Presentación → Aplicación |
-| 4 | Caso de uso → validación | Aplica las reglas RN-01 a RN-07 | Aplicación |
-| 5 | Validación → puertos | Consulta el niño, la prestación, el paquete y el establecimiento **mediante interfaces** | Aplicación → Dominio |
-| 6 | Adaptadores → otros módulos | `ChildAdapter` llama al módulo `child` y devuelve un `ChildRef` | Infraestructura |
-| 7 | Caso de uso → repositorio | `create(control)` | Aplicación → Dominio (interfaz) |
-| 8 | Repositorio → PostgreSQL | `INSERT`; si hay duplicado, se traduce a `AlreadyExistsError` (RN-08) | Infraestructura |
-| 9 | Handler → cliente | `201` con el control en JSON, o `400`/`409` con el mensaje | Presentación |
+| 1 | Coordinador → middleware | Verifica cookie, JWT, sesión activa e inactividad | `core/security/auth_middleware.py` |
+| 2 | Ruta | Exige el permiso `child_control.post` | `child_control_route.py`, `core/security/permission_guard.py` |
+| 3 | Ruta → handler | Pydantic valida `ChildControlCreateRequest`; el handler arma `ChildControl` con `registered_by` = usuario | `handlers/child_control_create_handler.py` |
+| 4 | Handler → servicio | `childControlService.create(control)` | `services/child_controls_service.py`, `services/child_control_create_service.py` |
+| 5 | Servicio → validación | Reglas RN-01 a RN-07 consultando los servicios de otros módulos | `services/child_control_validate_service.py` |
+| 6 | Servicio → repositorio | `childControlRepository.create(control)` | `repositories/child_control_create_repository.py` |
+| 7 | Repositorio → PostgreSQL | `INSERT` con una conexión del pool; la fila vuelve como entidad con `ChildControl.from_row` | `core/db/connection.py`, `domain/child_control_domain.py` |
+| 8 | Handler → cliente | `201` con `to_dict()`, o `400`/`409` según el error | `core/http/succes.py`, `core/http/error.py` |
 
 ---
 
-## 6. Código de referencia
+## 6. Flujo de ejecución: ficha de un niño de HIS (`his`)
 
-### 6.1 Dominio · entidad y puertos
+Las atenciones de HIS-MINSA **se leen en vivo** y se convierten en prestaciones del catálogo de SICNA; no se guardan como controles.
+
+```mermaid
+sequenceDiagram
+    actor PS as Coordinador
+    participant R as his_route
+    participant H as his_handlers.child_handler
+    participant S as hisService.followup
+    participant RP as hisRepository
+    participant SQ as core/db/sqlserver.py
+    participant HIS as HIS-MINSA (SQL Server)
+    participant CAT as careServiceService /<br/>carePackageService
+    participant PG as PostgreSQL
+
+    PS->>R: GET /api/his/children/{document_number}
+    R->>R: require_permission("his.get") + throttle("get_his_child", 60, 600)
+    R->>H: child_handler(document_number)
+    H->>H: valida 8 dígitos (si no, 400)
+    H->>S: followup([{document_number}], with_attentions=True)
+    S->>RP: find_children([...])
+    RP->>SQ: sqlserver_fetch(SELECT ... MAESTRO_PACIENTE)
+    alt circuit breaker abierto o HIS no responde
+        SQ-->>H: SqlServerUnavailableError
+        H-->>PS: 503
+    else HIS responde
+        SQ->>HIS: SELECT (pool de 5 conexiones, login_timeout=5)
+        HIS-->>RP: filas → HisChild.from_rows
+        S->>RP: get_attentions(patient_ids)
+        RP->>HIS: SELECT ... NOMINAL_TRAMA_NUEVO
+        HIS-->>RP: filas → HisAttention.from_row
+        S->>RP: get_rules()
+        RP->>PG: reglas código HIS → prestación
+        S->>CAT: get_all() prestaciones y paquetes
+        S->>S: map_controls → assign_services (tolerancia de 7 días)
+        S-->>H: children, controls, attentions
+        H-->>PS: 200 (niño, controles, atenciones, vínculos, apoderados de HIS)
+    end
+```
+
+Puntos de diseño del módulo `his`:
+
+| Aspecto | Cómo está resuelto | Archivo |
+|---|---|---|
+| Solo lectura | `sqlserver_fetch` rechaza todo lo que no empiece con `SELECT`/`WITH` o contenga `INSERT`, `UPDATE`, `DELETE`, `EXEC`, `INTO`… (`SqlServerReadOnlyError`) | `core/db/sqlserver.py` |
+| HIS caído | Tras un fallo de conexión, durante 30 s se responde "no disponible" sin intentar conectar; el handler devuelve 503 | `core/db/sqlserver.py` (`BREAKER_SECONDS`), `handlers/his_handlers.py` |
+| Atención → prestación | `assign_services` aplica código HIS, dosis, valor de laboratorio, paquete activo, niño en riesgo y rango de edad con `EARLY_TOLERANCE_DAYS = 7`; la usan la ficha y el cálculo de cobertura | `services/his_followup_service.py`, `domain/his_domain.py` |
+| Cobertura | Se **precalcula**: `coverage_loop` revisa cada 15 min si el último cálculo tiene más de `HIS_COVERAGE_HOURS` (24 h por defecto); entonces sincroniza el territorio y llama a `refresh()`, que procesa niños en tandas de 2 000 y guarda solo los conteos en las tablas `his_coverage_*` | `services/his_coverage_service.py`, `repositories/his_coverage_repository.py` |
+| Territorio | `sync_territory` lee `MAESTRO_HIS_ESTABLECIMIENTO` y crea, actualiza o desactiva micro redes y establecimientos dentro de una sola transacción de PostgreSQL | `services/his_territory_service.py`, `repositories/his_territory_repository.py` |
+| Apoderados de HIS | Solo si existen las tablas `MAESTRO_APODERADO` y `PACIENTE_APODERADO`; la comprobación se recuerda 5 min | `repositories/his_guardians_repository.py` |
+
+---
+
+## 7. Flujo de ejecución: portal del padre (`portal`)
+
+```mermaid
+sequenceDiagram
+    actor P as Padre / apoderado
+    participant R as portal_route
+    participant H as portal_overview_handler
+    participant S as portal_overview_service.overview
+    participant A as portal_access_service.get_guardian
+    participant RP as portalRepository
+    participant SY as safe_sync_from_his
+    participant CC as childControlService
+    participant HS as hisService.followup
+    participant DB as PostgreSQL
+
+    P->>R: GET /api/portal
+    R->>R: require_permission("portal.get")
+    R->>H: portalHandler.overview(request)
+    H->>S: overview(user_id)
+    S->>A: get_guardian(user_id)
+    A->>RP: get_guardian_by_user(user_id)
+    alt la cuenta no tiene padre vinculado
+        A-->>H: PortalAccessError
+        H-->>P: 403
+    else padre encontrado
+        S->>SY: sync_from_his_if_due (máx. 1 vez cada 10 min por padre)
+        S->>RP: get_children_of_guardian(guardian.id)
+        RP->>DB: SELECT hijos del padre
+        loop por cada hijo de SICNA
+            S->>CC: get_all(child.id)
+        end
+        S->>HS: followup(vínculos HIS verificados)
+        alt HIS no disponible
+            HS-->>S: SqlServerUnavailableError
+            S->>S: his_error = mensaje (el resto del portal sigue)
+        end
+        S-->>H: guardian, children, controls, his_error, pending_links, catálogo
+        H-->>P: 200
+    end
+```
+
+El portal solo devuelve los hijos **del padre de la sesión**: la consulta parte de `request.state.user["sub"]` y, para acciones sobre un niño o un reclamo concreto, `portal_access_service.py` comprueba la propiedad (`ensure_own_child`, `ensure_own_his_child`, `ensure_own_claim`) antes de continuar.
+
+---
+
+## 8. Código de referencia
+
+### 8.1 Dominio · entidad con su conversión
 
 ```python
-# domain/child_control_domain.py
+# child_control/domain/child_control_domain.py
 ControlStatus = Literal["pending", "completed", "overdue", "not_applicable"]
 
 @dataclass
@@ -197,206 +408,82 @@ class ChildControl:
     scheduled_date: Optional[date] = None
     completed_date: Optional[date] = None
     health_facility_id: Optional[UUID] = None
-    # … libro, lote, notas, auditoría
+    # … lote, libro, notas, registered_by, created_at, updated_at
+
+    @classmethod
+    def from_row(cls, row) -> "ChildControl": ...   # fila de la BD → entidad
+    def to_dict(self) -> dict: ...                   # entidad → JSON
+```
+
+### 8.2 Servicios · caso de uso y agrupador
+
+```python
+# child_control/services/child_control_create_service.py
+async def create(child_control: ChildControl) -> ChildControl:
+    await validate_child_control(child_control, is_new=True, facility_changed=True)
+    return await childControlRepository.create(child_control)
 ```
 
 ```python
-# domain/child_control_ports.py
-@dataclass(frozen=True)
-class ChildRef:              # solo lo que el módulo necesita saber del niño
-    id: UUID
-    active: bool
-    birth_date: date
-    birth_condition: str
+# child_control/services/child_controls_service.py
+class ChildControlService:
+    create = staticmethod(create)
+    get_all = staticmethod(get_all)
+    get_by_id = staticmethod(get_by_id)
+    update = staticmethod(update)
+    delete = staticmethod(delete)
 
-class ChildPort(Protocol):
-    async def get_by_id(self, child_id: UUID) -> ChildRef | None: ...
+childControlService = ChildControlService()
 ```
 
-### 6.2 Aplicación · caso de uso
+### 8.3 Repositorio · una consulta y su agrupador
 
 ```python
-# application/child_control_create_use_case.py
-class ChildControlCreateUseCase:
-    def __init__(self, repository: ChildControlRepositoryPort, refs: ChildControlRefs):
-        self.repository = repository      # interfaz, no PostgreSQL
-        self.refs = refs                  # interfaces hacia otros módulos
-
-    async def execute(self, child_control: ChildControl) -> ChildControl:
-        await validate_child_control(self.refs, child_control, is_new=True, facility_changed=True)
-        return await self.repository.create(child_control)
-```
-
-### 6.3 Infraestructura · adaptador y repositorio
-
-```python
-# infrastructure/child_control_adapters.py
-class ChildAdapter:                       # implementa ChildPort
-    async def get_by_id(self, child_id: UUID) -> ChildRef | None:
-        child = await childService.get_by_id(child_id)     # módulo child
-        if child is None:
-            return None
-        return ChildRef(id=child.id, active=child.active,
-                        birth_date=child.birth_date, birth_condition=child.birth_condition)
+# child_control/repositories/child_control_create_repository.py
+async def create_child_control(child_control: ChildControl) -> ChildControl:
+    conn = await get_connection()          # conexión prestada del pool
+    try:
+        row = await conn.fetchrow("INSERT INTO child_controls (...) VALUES ($1, ...) RETURNING ...", ...)
+        return ChildControl.from_row(row)
+    finally:
+        await conn.close()                 # la devuelve al pool
 ```
 
 ```python
-# infrastructure/child_control_repository.py
-class AsyncpgChildControlRepository:      # implementa ChildControlRepositoryPort
-    create = staticmethod(translate_db_errors(create_child_control))
-    get_all = staticmethod(translate_db_errors(get_all_child_controls))
+# child_control/repositories/child_control_repositories.py
+class ChildControlRepository:
+    create = staticmethod(create_child_control)
+    get_all = staticmethod(get_all_child_controls)
     # …
+
+childControlRepository = ChildControlRepository()
 ```
 
-### 6.4 Presentación · ruta y handler
+### 8.4 Handler · HTTP ⇄ servicio
 
 ```python
-# presentation/child_control_route.py
+# child_control/handlers/child_control_create_handler.py
+async def create_child_control_handler(request: Request, body: ChildControlCreateRequest):
+    try:
+        child_control = ChildControl(id=uuid4(), ..., registered_by=UUID(request.state.user["sub"]))
+        created = await childControlService.create(child_control)
+        return success(201, "Control registrado correctamente", created.to_dict())
+    except ChildControlValidationError as err:
+        return error(400, str(err), err)
+    except UniqueViolationError as err:
+        return error(409, "El nino ya tiene un control para esa prestacion", err)
+    # … ForeignKeyViolationError / CheckViolationError → 400, Exception → 500
+```
+
+### 8.5 Ruta · permiso como dependencia
+
+```python
+# child_control/child_control_route.py
+router = APIRouter(prefix="/child-controls", tags=["child-controls"])
+
 @router.post("", dependencies=[Depends(require_permission("child_control.post"))])
-async def create_child_control(request: Request, body: ChildControlCreateRequest,
-                               service: ChildControlService = Depends(get_child_control_service)):
-    return await childControlHandler.create(service, request, body)
+async def create_child_control(request: Request, body: ChildControlCreateRequest):
+    return await childControlHandler.create(request, body)
 ```
 
-### 6.5 Raíz de composición
-
-```python
-# child_control_container.py
-childControlService = ChildControlService(
-    AsyncpgChildControlRepository(),               # cambiar de BD = cambiar esta línea
-    ChildControlRefs(
-        children=ChildAdapter(),
-        care_services=CareServiceAdapter(),
-        care_packages=CarePackageAdapter(),
-        health_facilities=HealthFacilityAdapter(),
-    ),
-)
-
-def get_child_control_service() -> ChildControlService:
-    return childControlService
-```
-
----
-
-## 7. Diseño de los módulos de integración *(diseñado, pendiente de implementación)*
-
-Los dos módulos nuevos siguen **exactamente la misma estructura de 4 capas**. Lo particular es que su infraestructura habla con sistemas externos en lugar de (o además de) PostgreSQL.
-
-### 7.1 Módulo `identity` · consulta de DNI en RENIEC
-
-```text
-identity/
-├── domain/
-│   ├── identity_domain.py            PersonIdentity (dni, nombres, apellidos, fecha de nacimiento)
-│   ├── identity_errors.py            IdentityNotFoundError, IdentityUnavailableError
-│   ├── identity_provider_port.py     IdentityProviderPort (Protocol)
-│   └── identity_cache_port.py        IdentityCachePort (Protocol)
-├── application/
-│   └── identity_lookup_use_case.py   IdentityLookupUseCase: valida el DNI, usa caché y consulta
-├── infrastructure/
-│   ├── reniec_api_adapter.py         ReniecApiAdapter: HTTPS + credenciales + tiempo límite
-│   └── identity_cache.py             Caché de consultas recientes (evita consultas repetidas)
-├── presentation/
-│   └── identity_route.py             GET /api/identity/{dni}  (permiso identity.get)
-└── identity_container.py
-```
-
-```mermaid
-classDiagram
-    direction LR
-    class IdentityLookupUseCase {
-        -provider: IdentityProviderPort
-        -cache: IdentityCachePort
-        +execute(dni) PersonIdentity
-    }
-    class IdentityProviderPort {
-        <<interface>>
-        +find_by_dni(dni) PersonIdentity
-    }
-    class PersonIdentity {
-        <<entity>>
-        +dni: str
-        +first_names: str
-        +last_names: str
-        +birth_date: date
-    }
-    class ReniecApiAdapter {
-        -base_url
-        -token
-        -timeout_s = 5
-        +find_by_dni(dni) PersonIdentity
-    }
-    class FakeIdentityProvider {
-        +find_by_dni(dni) PersonIdentity
-    }
-    IdentityLookupUseCase --> IdentityProviderPort
-    IdentityLookupUseCase ..> PersonIdentity
-    ReniecApiAdapter ..|> IdentityProviderPort
-    FakeIdentityProvider ..|> IdentityProviderPort : pruebas
-```
-
-| Situación | Qué hace el sistema | Respuesta |
-|---|---|---|
-| DNI con formato inválido | El caso de uso lo rechaza sin llamar a RENIEC | 400 |
-| DNI encontrado | Devuelve los datos para autocompletar el formulario | 200 |
-| DNI no existe en RENIEC | `IdentityNotFoundError` | 404 |
-| RENIEC no responde en 5 s | `IdentityUnavailableError`; el formulario se completa manualmente | 503 |
-
-### 7.2 Módulo `attention_sync` · carga de atenciones desde la BD externa
-
-```text
-attention_sync/
-├── domain/
-│   ├── attention_sync_domain.py      ExternalAttention, SyncRun, SyncResult
-│   ├── attention_source_port.py      AttentionSourcePort: leer atenciones desde una fecha
-│   └── attention_sync_ports.py       Puertos hacia child, care_service y child_control
-├── application/
-│   ├── attention_sync_use_case.py    AttentionSyncUseCase: leer → emparejar → aplicar → registrar
-│   └── attention_matcher.py          Reglas para emparejar cada atención con un niño y una prestación
-├── infrastructure/
-│   ├── external_db_attention_source.py  Lee la BD externa (conexión de solo lectura)
-│   ├── attention_sync_repository.py     Guarda cada ejecución en attention_sync_runs
-│   └── attention_sync_adapters.py       Adaptadores hacia child, care_service y child_control
-├── presentation/
-│   └── attention_sync_route.py       POST /api/attention-sync/run · GET /api/attention-sync/runs
-└── attention_sync_container.py
-```
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant J as Importador (programado)
-    participant UC as AttentionSyncUseCase
-    participant SRC as ExternalDbAttentionSource
-    participant EXT as BD externa
-    participant M as AttentionMatcher
-    participant CC as ChildControlPort
-    participant R as SyncRunRepository
-
-    J->>UC: execute(desde = última carga exitosa)
-    UC->>SRC: fetch_since(fecha)
-    SRC->>EXT: SELECT atenciones (solo lectura)
-    EXT-->>SRC: filas
-    SRC-->>UC: lista de ExternalAttention
-    loop por cada atención
-        UC->>M: emparejar(DNI o padrón, código de prestación)
-        alt sin niño o prestación que coincida
-            M-->>UC: omitir + motivo
-        else coincide
-            UC->>CC: marcar control como realizado (fecha, establecimiento)
-            CC-->>UC: aplicado / ya estaba aplicado / regla incumplida
-        end
-    end
-    UC->>R: guardar SyncRun (leídas, aplicadas, omitidas, motivos)
-    UC-->>J: resumen de la carga
-```
-
-| Regla de la carga | Motivo |
-|---|---|
-| Se leen solo las atenciones nuevas desde la última carga exitosa | Evita reprocesar todo cada noche |
-| El niño se identifica por DNI y, si no tiene, por código de padrón | Son los identificadores que comparten ambas bases |
-| La prestación se identifica por su código del catálogo SISNAT | Las dos bases usan el mismo catálogo normativo |
-| Los controles se **actualizan**, no se duplican | La carga es idempotente (restricción `child_controls_unique`) |
-| Cada actualización pasa por las mismas reglas RN-01 a RN-07 | Una atención externa no puede saltarse las reglas del negocio |
-| Las atenciones que no se pueden aplicar se registran con su motivo | El administrador general puede revisarlas y corregirlas |
-| Los cambios del importador quedan en la auditoría con el usuario técnico `importador` | Seguridad · auditoría (AC04) |
+Todas las rutas de los 22 módulos se registran en `core/routes/routes.py` y se montan bajo `/api` en `main.py`.
