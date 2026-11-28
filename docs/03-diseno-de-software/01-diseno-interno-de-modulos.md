@@ -209,12 +209,15 @@ flowchart LR
 | **Handlers** (`handlers/`) | Esquemas Pydantic de entrada, traducción de errores a códigos HTTP (`core/http/error.py`, `core/http/succes.py`) | Servicios, dominio, excepciones de asyncpg | — |
 | **Ruta** (`*_route.py`) | `APIRouter`, `Depends(require_permission(...))`, `Depends(throttle(...))` | Handlers, `core/security` | Repositorios |
 
-Las reglas de **dominio** y **servicios** se comprueban en CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py`, que analiza los imports (AST) de los 22 módulos. Resultado actual: **0 violaciones** (`tests/quality/RESULTADOS.md`, escenario S7).
+Estas reglas se comprueban en CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py`, que analiza los imports (AST) de los 22 módulos. Resultado actual: **0 violaciones** (`tests/quality/RESULTADOS.md`, escenario S7):
 
-Lo que la prueba **no** comprueba, y conviene saber:
+- `domain/` y `services/` no dependen de frameworks ni drivers.
+- Los handlers llaman a servicios, no a repositorios. Única excepción, a propósito: `his_population_handlers.py` lee las estadísticas del modelo de lectura precalculado (`his_coverage_*`), que es el lado de consulta de CQRS.
+- Ningún módulo usa el repositorio de otro: siempre pasa por su servicio (por ejemplo, `auth` usa `userService` y `sessionService`).
 
-- Los handlers sí dependen de asyncpg: `child_control_create_handler.py` captura `UniqueViolationError`, `ForeignKeyViolationError` y `CheckViolationError` para responder 409/400.
-- Algunos handlers llaman directo a un repositorio, sin servicio intermedio: `his_population_handlers.py` (`coverage_repo.get_stats`, `coverage_repo.get_summary`), `guardian_his_child_handlers.py`, varios handlers de `auth` y `audit_log_verify_handler.py`.
+Lo que conviene saber:
+
+- Los handlers sí dependen de asyncpg para traducir errores de la BD a códigos HTTP: `child_control_create_handler.py` captura `UniqueViolationError`, `ForeignKeyViolationError` y `CheckViolationError` para responder 409/400. Es la capa de adaptadores de interfaz, donde ese conocimiento es aceptable.
 - Entre módulos no hay interfaces: un servicio importa directamente el servicio del otro módulo (`child_control_validate_service.py` importa `childService`, `careServiceService`, `carePackageService` y `healthFacilityService`).
 
 ---

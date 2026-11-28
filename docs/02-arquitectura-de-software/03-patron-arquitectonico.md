@@ -134,7 +134,8 @@ sequenceDiagram
 1. `domain/` no importa FastAPI, Starlette, Pydantic, asyncpg, pymssql, repositorios ni handlers.
 2. `services/` no importa frameworks, drivers ni handlers, y accede a los datos solo mediante repositorios (como única excepción permitida, puede importar la clase `SqlServerUnavailableError` para degradar el servicio cuando HIS no responde).
 3. Los repositorios son los únicos que ejecutan SQL: asyncpg sobre `src/core/db/connection.py` y, en el módulo `his`, `sqlserver_fetch()` de `src/core/db/sqlserver.py`. Los handlers no ejecutan SQL.
-4. Las reglas 1 y 2 se comprueban en cada ejecución del CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py`; una nueva violación hace fallar el workflow "Pruebas".
+4. Los handlers llaman a servicios, no a repositorios (salvo la consulta de estadísticas de HIS, que lee el modelo de lectura precalculado: lado de consulta de CQRS), y ningún módulo usa el repositorio de otro, sino su servicio.
+5. Las reglas 1, 2 y 4 se comprueban en cada ejecución del CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py`; una nueva violación hace fallar el workflow "Pruebas".
 
 ### Diferencias con la Clean Architecture "de libro"
 

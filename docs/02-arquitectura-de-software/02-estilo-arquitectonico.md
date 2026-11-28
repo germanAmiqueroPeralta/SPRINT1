@@ -46,7 +46,7 @@ srs-front/                       # Next.js 16 · React 19 · Tailwind 4 (Bun)
 └── proxy.ts                     # redirige según la sesión y aplica la CSP
 ```
 
-El módulo `auth` es el único sin carpeta `domain/`: reutiliza entidades, errores y repositorios de otros módulos (`user`, `session`, `guardian`). Solo los repositorios del módulo `his` consultan SQL Server.
+El módulo `auth` es el único sin carpeta `domain/`: no tiene entidades propias, porque sus casos de uso (iniciar y cerrar sesión, cambiar la contraseña, MFA) trabajan con las entidades de `user`, `session` y `device`, a las que accede mediante los servicios de esos módulos. Solo los repositorios del módulo `his` consultan SQL Server.
 
 ## Diagrama del estilo
 
@@ -167,10 +167,11 @@ flowchart TB
 1. Las peticiones bajan por las capas: ruta → handler → servicio → repositorio. Los handlers no ejecutan SQL y los servicios no conocen FastAPI.
 2. `domain/` no importa frameworks (FastAPI, Starlette, Pydantic), drivers (asyncpg, pymssql), repositorios ni handlers.
 3. `services/` no importa frameworks, drivers ni handlers, y accede a los datos solo a través de repositorios. Solo puede importar la clase de error `SqlServerUnavailableError` para degradar el servicio cuando HIS no responde.
-4. La comunicación entre módulos se hace, por regla general, llamando al servicio del otro módulo (por ejemplo, `child_control_validate_service.py` usa los servicios de `child`, `care_package`, `care_service` y `health_facility`). Hay usos puntuales del repositorio de otro módulo, sobre todo en `auth`, `user` y `guardian` con los repositorios de `user` y `session`.
-5. Todo el backend se despliega como una sola aplicación con una sola base de datos PostgreSQL; HIS-MINSA solo se lee.
+4. La comunicación entre módulos se hace siempre llamando al servicio del otro módulo, nunca a su repositorio (por ejemplo, `child_control_validate_service.py` usa los servicios de `child`, `care_package`, `care_service` y `health_facility`; `auth` usa `userService` y `sessionService`).
+5. Los handlers llaman a servicios, no a repositorios. Única excepción, a propósito: las estadísticas de HIS (`his_population_handlers.py`) leen directamente el modelo de lectura precalculado (tablas `his_coverage_*`); es el lado de consulta de CQRS, sin reglas de negocio.
+6. Todo el backend se despliega como una sola aplicación con una sola base de datos PostgreSQL; HIS-MINSA solo se lee.
 
-Las reglas 2 y 3 se comprueban automáticamente en el CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py` (análisis AST de los 22 módulos): hoy **0 violaciones** y sin deuda técnica registrada (ver `srs-back/tests/quality/RESULTADOS.md`, escenario S7).
+Las reglas 1 a 5 se comprueban automáticamente en el CI con `srs-back/tests/quality/test_s7_mantenibilidad_arquitectura.py` (análisis AST de los 22 módulos): hoy **0 violaciones** y sin deuda técnica registrada (ver `srs-back/tests/quality/RESULTADOS.md`, escenario S7).
 
 ## ¿Por qué este estilo?
 
